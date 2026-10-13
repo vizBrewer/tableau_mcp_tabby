@@ -38,12 +38,60 @@ document.addEventListener('DOMContentLoaded', async function () {
 });
 
 // -----------------------------
+// Redirect the TOP window to the Tableau sign-in flow.
+// The chat often runs inside a same-origin iframe (the floating widget); the
+// Tableau login page cannot be framed, so we must navigate the top window and
+// return to wherever the user was (?next=).
+// -----------------------------
+function redirectToLogin(loginUrl) {
+    const url = loginUrl || '/oauth/login';
+    let topWin = window;
+    try { topWin = window.top || window; } catch (e) { topWin = window; }
+    let here = '/';
+    try { here = topWin.location.pathname + topWin.location.search; } catch (e) { here = '/'; }
+    const sep = url.includes('?') ? '&' : '?';
+    try {
+        topWin.location.href = `${url}${sep}next=${encodeURIComponent(here)}`;
+    } catch (e) {
+        window.location.href = `${url}${sep}next=${encodeURIComponent(here)}`;
+    }
+}
+
+// -----------------------------
+// Inline "Sign in to Tableau" prompt (shown when the session is unauthenticated).
+// We don't auto-redirect on load — opening the chat shouldn't yank the whole
+// page to the Tableau login; the user clicks the button to start sign-in.
+// -----------------------------
+function showSignInPrompt(loginUrl) {
+    const chatBox = document.getElementById('chatBox');
+    if (!chatBox) return;
+    const div = document.createElement('div');
+    div.className = 'message bot';
+    div.innerHTML = '<p>Sign in with your Tableau account to chat with your data.</p>';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'Sign in to Tableau';
+    btn.style.cssText = 'margin-top:8px;padding:8px 14px;border:none;border-radius:6px;' +
+        'background:#2c3e50;color:#fff;font-weight:600;cursor:pointer;';
+    btn.addEventListener('click', () => redirectToLogin(loginUrl));
+    div.appendChild(btn);
+    chatBox.appendChild(div);
+    chatBox.scrollTop = chatBox.scrollHeight;
+}
+
+// -----------------------------
 // Create a new session
 // -----------------------------
 async function initSession() {
     try {
         console.log("initSession() called");
         const res = await fetch('/session');
+        if (res.status === 401) {
+            const data = await res.json().catch(() => ({}));
+            setStatus('● Sign in required', 'thinking');
+            showSignInPrompt(data.login_url);
+            return;
+        }
         const data = await res.json();
         THREAD_ID = data.thread_id;
         console.log("Initialized conversation thread:", THREAD_ID);
@@ -105,6 +153,18 @@ async function sendMessage() {
             }),
             signal: currentAbortController.signal
         });
+
+        if (response.status === 401) {
+            const data = await response.json().catch(() => ({}));
+            updateStreamingMessage(streamingContext, {
+                type: 'final',
+                content: '🔐 Please sign in to Tableau to use chat. Redirecting…',
+                is_final: true
+            });
+            setStatus('● Sign in required', 'thinking');
+            redirectToLogin(data.login_url);
+            return;
+        }
 
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);

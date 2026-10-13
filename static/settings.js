@@ -76,6 +76,7 @@ async function loadSettings() {
         setFieldValue('token_lifetime_seconds', s.jwt?.token_lifetime_seconds ?? 600);
 
         setFieldValue('brand_title', s.portal?.brand?.title);
+        await loadExamples(s.portal?.public_example);
 
         // Normalize groups into the editable model.
         GROUPS = (s.portal?.groups ?? []).map(normalizeGroup);
@@ -98,6 +99,347 @@ async function loadSettings() {
 
     const active = findGroup(activeGroupId);
     if (active) $('catalogTargetHint').textContent = `Adds to “${active.name}”.`;
+}
+
+// ── Example builder ─────────────────────────────────────────────────────────
+// Full example configs, edited in place. Persisted as portal.examples on save.
+let EXAMPLES = [];
+const AGG_OPTIONS = ['SUM', 'AVG', 'COUNT', 'COUNTD', 'MIN', 'MAX', 'MEDIAN'];
+const FORMAT_OPTIONS = ['int', 'pct', 'float', 'raw'];
+const _fieldCache = {};   // datasource content_url -> [captions]
+
+function slugify(s) {
+    return (s || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'example';
+}
+
+// Load full example configs (seed-aware) and populate the default-selector.
+async function loadExamples(selectedKey) {
+    try {
+        const res = await fetch('/api/examples/full');
+        EXAMPLES = res.ok ? ((await res.json()).examples || []) : [];
+    } catch (_) { EXAMPLES = []; }
+    renderExamples();
+    renderExampleSelector(selectedKey);
+}
+
+function renderExampleSelector(selectedKey) {
+    const sel = $('public_example');
+    if (!sel) return;
+    const prev = selectedKey || sel.value;
+    sel.innerHTML = EXAMPLES
+        .filter((e) => e.key)
+        .map((e) => `<option value="${escAttr(e.key)}">${escHtml(e.label || e.key)}</option>`)
+        .join('');
+    if (prev && EXAMPLES.some((e) => e.key === prev)) sel.value = prev;
+}
+
+// Fetch a datasource's VDS field captions into a shared <datalist>, cached.
+async function ensureFields(contentUrl) {
+    if (!contentUrl || _fieldCache[contentUrl]) return;
+    _fieldCache[contentUrl] = [];   // mark in-flight so we don't refetch
+    try {
+        const res = await fetch(`/api/vds/fields?datasource=${encodeURIComponent(contentUrl)}`);
+        if (res.ok) _fieldCache[contentUrl] = ((await res.json()).fields || []).map((f) => f.caption);
+    } catch (_) { /* leave empty; field inputs still accept free text */ }
+    refreshFieldDatalists();
+}
+
+function refreshFieldDatalists() {
+    document.querySelectorAll('#examplesList datalist[data-ds]').forEach((dl) => {
+        const caps = _fieldCache[dl.dataset.ds] || [];
+        dl.innerHTML = caps.map((c) => `<option value="${escAttr(c)}"></option>`).join('');
+    });
+}
+
+function dsOptionsHtml(selected) {
+    const dss = (CATALOG.datasources || []);
+    return '<option value="">— datasource —</option>' + dss.map((d) =>
+        `<option value="${escAttr(d.content_url)}" ${d.content_url === selected ? 'selected' : ''}>${escHtml(d.name || d.content_url)}</option>`
+    ).join('');
+}
+
+function optSel(list, val) {
+    return list.map((o) => `<option value="${escAttr(o)}" ${o === val ? 'selected' : ''}>${escHtml(o)}</option>`).join('');
+}
+
+// One stat-card row, shape depends on source.
+function statRowHtml(ex, si) {
+    const s = ex.stats[si] || {};
+    const src = s.source || 'static';
+    const dlId = `dl-${ex.key}-${si}`;
+    let body = '';
+    if (src === 'static') {
+        body = `<input type="text" data-path="stats.${si}.value" value="${escAttr(s.value || '')}" placeholder="value e.g. $12.4B">`;
+    } else if (src === 'vds') {
+        body = `
+            <select data-path="stats.${si}.datasource" class="ex-ds">${dsOptionsHtml(s.datasource)}</select>
+            <input type="text" list="${dlId}" data-path="stats.${si}.field" value="${escAttr(s.field || '')}" placeholder="field">
+            <select data-path="stats.${si}.agg">${optSel(AGG_OPTIONS, s.agg || 'SUM')}</select>
+            <select data-path="stats.${si}.format">${optSel(FORMAT_OPTIONS, s.format || 'int')}</select>
+            <datalist id="${dlId}" data-ds="${escAttr(s.datasource || '')}"></datalist>`;
+    } else { // vds_ratio
+        const n = s.numerator || {}, d = s.denominator || {};
+        body = `
+            <select data-path="stats.${si}.datasource" class="ex-ds">${dsOptionsHtml(s.datasource)}</select>
+            <input type="text" list="${dlId}" data-path="stats.${si}.numerator.field" value="${escAttr(n.field || '')}" placeholder="numerator field">
+            <select data-path="stats.${si}.numerator.agg">${optSel(AGG_OPTIONS, n.agg || 'SUM')}</select>
+            <input type="text" list="${dlId}" data-path="stats.${si}.denominator.field" value="${escAttr(d.field || '')}" placeholder="denominator field">
+            <select data-path="stats.${si}.denominator.agg">${optSel(AGG_OPTIONS, d.agg || 'SUM')}</select>
+            <select data-path="stats.${si}.format">${optSel(FORMAT_OPTIONS, s.format || 'pct')}</select>
+            <datalist id="${dlId}" data-ds="${escAttr(s.datasource || '')}"></datalist>`;
+    }
+    return `<div class="ex-stat">
+        <input type="text" data-path="stats.${si}.label" value="${escAttr(s.label || '')}" placeholder="card label">
+        <select data-path="stats.${si}.source">${optSel(['static', 'vds', 'vds_ratio'], src)}</select>
+        ${body}
+        <button type="button" class="ex-del" data-del="stat" data-si="${si}" title="Remove card">✕</button>
+    </div>`;
+}
+
+// Suggestions returned by /api/example/suggest, keyed by example key. Rendered
+// as a checklist under the card until the user adds or dismisses them.
+const _suggestCache = {};
+
+function suggestPanelHtml(ex) {
+    const sg = _suggestCache[ex.key];
+    if (!sg) return '';
+    const statItems = (sg.stats || []).map((s, i) =>
+        `<label class="sg-item"><input type="checkbox" data-sg="stat" data-i="${i}" checked>
+            ${escHtml(s.label)} <span class="hint">${escHtml(s.agg)}(${escHtml(s.field)})</span></label>`
+    ).join('');
+    const filterItems = (sg.filters || []).map((f, i) =>
+        `<label class="sg-item"><input type="checkbox" data-sg="filter" data-i="${i}" checked>
+            ${escHtml(f.label)} <span class="hint">${(f.options || []).length} values</span></label>`
+    ).join('');
+    const anySrc = sg.all_datasources && sg.all_datasources.length > 1
+        ? ` <span class="hint">(from ${escHtml(sg.datasource_name || sg.datasource)}; ${sg.all_datasources.length} datasources available)</span>` : '';
+    return `<div class="ex-suggest">
+        <div class="ex-sub-head">Suggestions${anySrc}
+            <button type="button" class="ex-del" data-action="dismiss-suggest">dismiss</button></div>
+        ${statItems ? `<div class="sg-group"><em>Stat cards</em>${statItems}</div>` : ''}
+        ${filterItems ? `<div class="sg-group"><em>Filters</em>${filterItems}</div>` : ''}
+        ${(statItems || filterItems)
+            ? `<button type="button" class="reset-btn" data-action="add-suggested"><i class="fa-solid fa-plus"></i> Add selected</button>`
+            : '<span class="hint">No suggestions found for this viz.</span>'}
+    </div>`;
+}
+
+async function suggestForExample(card) {
+    const ex = EXAMPLES[Number(card.dataset.ex)];
+    const status = card.querySelector('[data-suggest-status]');
+    if (!ex.viz_url) { if (status) status.textContent = 'Enter a Viz URL first.'; return; }
+    if (status) status.textContent = 'Analyzing viz…';
+    try {
+        const res = await fetch('/api/example/suggest', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ viz_url: ex.viz_url }),
+        });
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.detail || `HTTP ${res.status}`);
+        _suggestCache[ex.key] = body;
+        renderExamples();
+    } catch (err) {
+        if (status) status.textContent = '✗ ' + err.message;
+    }
+}
+
+// Append checked suggestions to the example, then clear the panel.
+function addSuggested(card) {
+    const ex = EXAMPLES[Number(card.dataset.ex)];
+    const sg = _suggestCache[ex.key];
+    if (!sg) return;
+    ex.stats = ex.stats || [];
+    ex.filters = ex.filters || [];
+    const existingStats = new Set(ex.stats.map((s) => `${s.field}|${s.agg}`));
+    const existingFilters = new Set(ex.filters.map((f) => f.field));
+    card.querySelectorAll('.ex-suggest input[data-sg]:checked').forEach((cb) => {
+        const i = Number(cb.dataset.i);
+        if (cb.dataset.sg === 'stat') {
+            const s = sg.stats[i];
+            if (s && !existingStats.has(`${s.field}|${s.agg}`)) ex.stats.push({ ...s });
+        } else {
+            const f = sg.filters[i];
+            if (f && !existingFilters.has(f.field)) ex.filters.push({ ...f, options: [...(f.options || [])] });
+        }
+    });
+    delete _suggestCache[ex.key];
+    renderExamples();
+}
+
+function exampleCardHtml(ex, i) {
+    const v = ex.viz || {};
+    return `<div class="ex-card" data-ex="${i}">
+        <div class="ex-card-head">
+            <strong>${escHtml(ex.label || ex.key)}</strong>
+            <span class="hint">/example?key=${escHtml(ex.key)}</span>
+            <button type="button" class="ex-del" data-del="example" title="Delete example">Delete</button>
+        </div>
+        <div class="ex-grid">
+            <label>Label<input type="text" data-path="label" value="${escAttr(ex.label || '')}"></label>
+            <label>Icon (FontAwesome)<input type="text" data-path="icon" value="${escAttr(ex.icon || '')}" placeholder="fa-chart-column"></label>
+            <label>Title<input type="text" data-path="title" value="${escAttr(ex.title || '')}"></label>
+            <label>Subtitle<input type="text" data-path="subtitle" value="${escAttr(ex.subtitle || '')}"></label>
+            <label>Primary color<input type="color" data-path="theme.primary" value="${escAttr(ex.theme?.primary || '#1a4480')}"></label>
+            <label>Accent color<input type="color" data-path="theme.accent" value="${escAttr(ex.theme?.accent || '#f9c642')}"></label>
+        </div>
+        <label>Viz URL<input type="text" data-path="viz_url" value="${escAttr(ex.viz_url || '')}" placeholder="https://…/views/Workbook/View"></label>
+        <div class="ex-suggest-bar">
+            <button type="button" class="reset-btn" data-action="suggest">
+                <i class="fa-solid fa-wand-magic-sparkles"></i> Suggest cards &amp; filters from viz
+            </button>
+            <span class="hint" data-suggest-status></span>
+        </div>
+        ${suggestPanelHtml(ex)}
+        <div class="ex-grid">
+            <label>Width<input type="text" data-path="viz.width" value="${escAttr(v.width ?? 'full')}" placeholder="full or 1300"></label>
+            <label>Height<input type="number" data-path="viz.height" value="${escAttr(v.height ?? 700)}"></label>
+            <label>Toolbar<select data-path="viz.toolbar">${optSel(['bottom', 'top', 'hidden'], v.toolbar || 'bottom')}</select></label>
+            <label class="ex-check"><input type="checkbox" data-path="viz.hide_tabs" ${v.hide_tabs ? 'checked' : ''}> Hide tabs</label>
+        </div>
+        <div class="ex-sub">
+            <div class="ex-sub-head">Stat cards <button type="button" class="reset-btn ex-add" data-add="stat">+ card</button></div>
+            <div class="ex-stats">${(ex.stats || []).map((_, si) => statRowHtml(ex, si)).join('')}</div>
+        </div>
+        <div class="ex-sub">
+            <div class="ex-sub-head">Filters <button type="button" class="reset-btn ex-add" data-add="filter">+ filter</button></div>
+            <div class="ex-filters">${(ex.filters || []).map((f, fi) => filterRowHtml(f, fi)).join('')}</div>
+        </div>
+    </div>`;
+}
+
+function filterRowHtml(f, fi) {
+    return `<div class="ex-filter">
+        <input type="text" data-path="filters.${fi}.label" value="${escAttr(f.label || '')}" placeholder="label">
+        <input type="text" data-path="filters.${fi}.field" value="${escAttr(f.field || '')}" placeholder="workbook field name">
+        <input type="text" data-path="filters.${fi}.options" value="${escAttr((f.options || []).map((o) => (typeof o === 'string' ? o : o.value)).join(', '))}" placeholder="comma,separated,values">
+        <button type="button" class="ex-del" data-del="filter" data-fi="${fi}" title="Remove filter">✕</button>
+    </div>`;
+}
+
+function renderExamples() {
+    const host = $('examplesList');
+    if (!host) return;
+    host.innerHTML = EXAMPLES.map((ex, i) => exampleCardHtml(ex, i)).join('');
+    // Kick off field lookups for any datasource already referenced.
+    EXAMPLES.forEach((ex) => (ex.stats || []).forEach((s) => { if (s.datasource) ensureFields(s.datasource); }));
+    syncExamplesJson();
+}
+
+// Write a value into EXAMPLES[i] by dotted path (arrays index numerically).
+function setByPath(obj, path, value) {
+    const parts = path.split('.');
+    let cur = obj;
+    for (let k = 0; k < parts.length - 1; k++) {
+        const p = parts[k];
+        if (cur[p] == null) cur[p] = /^\d+$/.test(parts[k + 1]) ? [] : {};
+        cur = cur[p];
+    }
+    cur[parts[parts.length - 1]] = value;
+}
+
+function syncExamplesJson() {
+    const ta = $('examples_json');
+    if (ta) ta.value = JSON.stringify(EXAMPLES, null, 2);
+}
+
+// Field edits (text/number/color/select). Some changes reshape the card.
+function onExamplesInput(e) {
+    const card = e.target.closest('.ex-card');
+    if (!card) return;
+    const ex = EXAMPLES[Number(card.dataset.ex)];
+    if (!ex) return;
+    const path = e.target.dataset.path;
+    if (!path) return;
+
+    let value = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    if (path === 'viz.height') value = Number(value) || 0;
+    if (path.endsWith('.options')) {
+        value = value.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    setByPath(ex, path, value);
+
+    // Source or datasource changes reshape the row → re-render the whole card.
+    if (path.endsWith('.source') || path.endsWith('.datasource')) {
+        if (path.endsWith('.datasource')) ensureFields(value);
+        card.outerHTML = exampleCardHtml(ex, Number(card.dataset.ex));
+        refreshFieldDatalists();
+    }
+    if (path === 'label') {   // keep default-selector labels fresh
+        const opt = $('public_example').querySelector(`option[value="${CSS.escape(ex.key)}"]`);
+        if (opt) opt.textContent = value || ex.key;
+    }
+    syncExamplesJson();
+}
+
+// Add/remove cards, filters, and whole examples.
+function onExamplesClick(e) {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    const card = e.target.closest('.ex-card');
+
+    // Suggestion actions short-circuit (they manage their own re-render).
+    if (card && btn.dataset.action === 'suggest') { suggestForExample(card); return; }
+    if (card && btn.dataset.action === 'add-suggested') { addSuggested(card); return; }
+    if (card && btn.dataset.action === 'dismiss-suggest') {
+        delete _suggestCache[EXAMPLES[Number(card.dataset.ex)].key];
+        renderExamples();
+        return;
+    }
+
+    if (btn.dataset.add === 'stat' && card) {
+        const ex = EXAMPLES[Number(card.dataset.ex)];
+        ex.stats = ex.stats || [];
+        ex.stats.push({ label: 'New metric', source: 'static', value: '' });
+    } else if (btn.dataset.add === 'filter' && card) {
+        const ex = EXAMPLES[Number(card.dataset.ex)];
+        ex.filters = ex.filters || [];
+        ex.filters.push({ id: uid('flt'), label: '', field: '', options: [] });
+    } else if (btn.dataset.del === 'stat' && card) {
+        EXAMPLES[Number(card.dataset.ex)].stats.splice(Number(btn.dataset.si), 1);
+    } else if (btn.dataset.del === 'filter' && card) {
+        EXAMPLES[Number(card.dataset.ex)].filters.splice(Number(btn.dataset.fi), 1);
+    } else if (btn.dataset.del === 'example' && card) {
+        const ex = EXAMPLES[Number(card.dataset.ex)];
+        if (!confirm(`Delete example “${ex.label || ex.key}”?`)) return;
+        EXAMPLES.splice(Number(card.dataset.ex), 1);
+    } else {
+        return;
+    }
+    renderExamples();
+    renderExampleSelector();
+}
+
+function addExample() {
+    const name = $('newExampleName').value.trim();
+    if (!name) { $('newExampleName').focus(); return; }
+    let key = slugify(name);
+    while (EXAMPLES.some((e) => e.key === key)) key += '_1';
+    EXAMPLES.push({
+        key, label: name, icon: 'fa-chart-column', title: name, subtitle: '',
+        theme: { primary: '#1a4480', accent: '#f9c642' },
+        viz_url: '', viz: { width: 'full', height: 700, toolbar: 'bottom', hide_tabs: true },
+        stats: [], filters: [],
+    });
+    $('newExampleName').value = '';
+    renderExamples();
+    renderExampleSelector();
+}
+
+// Advanced JSON textarea → model (on blur).
+function parseExamplesJson() {
+    const el = $('examples_error');
+    try {
+        const parsed = JSON.parse($('examples_json').value.trim() || '[]');
+        if (!Array.isArray(parsed)) throw new Error('Examples must be a JSON array');
+        EXAMPLES = parsed;
+        el.style.display = 'none';
+        renderExamples();
+        renderExampleSelector();
+    } catch (err) {
+        el.textContent = 'Invalid examples JSON: ' + err.message;
+        el.style.display = 'block';
+    }
 }
 
 function normalizeGroup(g) {
@@ -657,6 +999,8 @@ async function saveSettings(event) {
         portal: {
             groups,
             brand: { title: $('brand_title').value.trim() || 'Embedded Analytics Portal' },
+            public_example: $('public_example').value || (EXAMPLES[0] && EXAMPLES[0].key) || 'grants',
+            examples: EXAMPLES,
         },
     };
 
@@ -717,6 +1061,16 @@ document.addEventListener('DOMContentLoaded', () => {
     $('testBtn').addEventListener('click', testToken);
     $('syncBtn').addEventListener('click', syncFromTableau);
     $('server_url').addEventListener('input', updateEmbeddingPreview);
+
+    // Example builder wiring.
+    $('examplesList').addEventListener('input', onExamplesInput);
+    $('examplesList').addEventListener('change', onExamplesInput);
+    $('examplesList').addEventListener('click', onExamplesClick);
+    $('addExampleBtn').addEventListener('click', addExample);
+    $('newExampleName').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); addExample(); }
+    });
+    $('examples_json').addEventListener('blur', parseExamplesJson);
 });
 
 // -----------------------------

@@ -39,8 +39,9 @@ from utilities.embed_token import mint_embed_token
 
 logger = logging.getLogger(__name__)
 
-# REST scopes needed to read workbooks/views/datasources. Distinct from embedding.
-REST_SCOPES = ["tableau:content:read"]
+# REST scopes needed to read workbooks/views/datasources and run VizQL Data
+# Service queries. Distinct from the embedding scopes.
+REST_SCOPES = ["tableau:content:read", "tableau:viz_data_service:read"]
 
 # Fallback REST API version if serverinfo discovery fails.
 _DEFAULT_API_VERSION = "3.24"
@@ -305,3 +306,105 @@ def fetch_view_preview(signing: dict, view_id: str, workbook_id: str) -> bytes:
     with _preview_lock:
         _preview_cache[view_id] = (time.time(), png)
     return png
+
+
+# ── VizQL Data Service (VDS) ────────────────────────────────────────────────
+# VDS queries a *published* datasource and returns aggregated rows as JSON.
+# https://help.tableau.com/current/api/vizql-data-service/en-us/docs/vds_create_queries.html
+
+def _vds_post(signing: dict, path: str, body: dict) -> dict:
+    """POST to a VDS endpoint using the cached REST session; retry once on 401."""
+    def _do() -> httpx.Response:
+        base, _version, token, _site_id = _get_rest_session(signing)
+        url = f"{base}/api/v1/vizql-data-service/{path}"
+        with httpx.Client(timeout=_HTTP_TIMEOUT) as client:
+            return client.post(
+                url,
+                json=body,
+                headers={
+                    "X-Tableau-Auth": token,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+            )
+
+    resp = _do()
+    if resp.status_code == 401:
+        with _session_lock:
+            _session.clear()   # force re-sign-in
+        resp = _do()
+    if resp.status_code >= 400:
+        raise RuntimeError(f"VDS {path} failed (HTTP {resp.status_code}): {resp.text[:400]}")
+    return resp.json()
+
+
+def vds_read_metadata(signing: dict, datasource_luid: str) -> list[dict]:
+    """Return the fields available on a published datasource (for mapping/UI).
+
+    Each entry includes fieldCaption, fieldName, dataType, and logical type.
+    """
+    data = _vds_post(signing, "read-metadata",
+                     {"datasource": {"datasourceLuid": datasource_luid}})
+    return data.get("data", data) if isinstance(data, dict) else data
+
+
+def vds_query(signing: dict, datasource_luid: str, fields: list[dict],
+              filters: list[dict] | None = None) -> list[dict]:
+    """Run a VDS query against a published datasource, returning `data` rows.
+
+    Args:
+        fields: list of {fieldCaption, function?, maxDecimalPlaces?}. `function`
+            is an aggregation (SUM, COUNT, COUNTD, AVG, MIN, MAX, ...); omit for
+            a dimension. Aggregated columns come back keyed like "SUM(Acres)".
+        filters: optional VDS filter objects (SET, QUANTITATIVE_*, DATE, ...).
+    """
+    query: dict = {"fields": fields}
+    if filters:
+        query["filters"] = filters
+    body = {"datasource": {"datasourceLuid": datasource_luid}, "query": query}
+    data = _vds_post(signing, "query-datasource", body)
+    return data.get("data", []) if isinstance(data, dict) else []
+
+
+def vds_distinct_values(signing: dict, datasource_luid: str, field: str, limit: int = 25) -> list[str]:
+    """Return up to `limit` distinct values of a dimension (for filter options)."""
+    rows = vds_query(signing, datasource_luid, [{"fieldCaption": field}])
+    out: list[str] = []
+    for r in rows:
+        v = r.get(field)
+        if v is None or v == "":
+            continue
+        sv = str(v)
+        if sv not in out:
+            out.append(sv)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def fetch_workbook_connection_names(signing: dict, workbook_id: str) -> list[str]:
+    """Return the datasource *names* a workbook connects to (via REST connections).
+
+    Note: connection datasource IDs are NOT the published-datasource LUIDs, but
+    the names match the published datasource content_url/name — callers map by
+    name against the catalog.
+    """
+    def _do() -> httpx.Response:
+        base, version, token, site_id = _get_rest_session(signing)
+        url = f"{base}/api/{version}/sites/{site_id}/workbooks/{workbook_id}/connections"
+        with httpx.Client(timeout=_HTTP_TIMEOUT) as client:
+            return client.get(url, headers={"X-Tableau-Auth": token, "Accept": "application/json"})
+
+    resp = _do()
+    if resp.status_code == 401:
+        with _session_lock:
+            _session.clear()
+        resp = _do()
+    resp.raise_for_status()
+    conns = (resp.json().get("connections", {}) or {}).get("connection", []) or []
+    names = []
+    for cn in conns:
+        name = (cn.get("datasource") or {}).get("name")
+        if name and name not in names:
+            names.append(name)
+    return names

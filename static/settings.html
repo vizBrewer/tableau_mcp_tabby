@@ -21,7 +21,7 @@
             <nav class="page-nav">
                 <a href="/" class="nav-link"><i class="fa-solid fa-comments"></i> Chat</a>
                 <a href="/portal" class="nav-link"><i class="fa-solid fa-table-columns"></i> Portal</a>
-                <a href="/grants" class="nav-link"><i class="fa-solid fa-chart-column"></i> Grants</a>
+                <a href="/example" class="nav-link" data-example-link><i class="fa-solid fa-chart-column"></i> <span data-example-label>Example</span></a>
             </nav>
         </header>
 
@@ -78,6 +78,31 @@
                     <label>Portal Title <span class="hint">(shown in the sidebar & tab)</span>
                         <input type="text" id="brand_title" placeholder="Embedded Analytics Portal">
                     </label>
+                </fieldset>
+
+                <fieldset class="settings-fieldset builder-fieldset">
+                    <legend>Public-facing Examples</legend>
+                    <label>Default example <span class="hint">(served at <code>/example</code> and linked from the nav)</span>
+                        <select id="public_example"></select>
+                    </label>
+                    <span class="hint">Each example is a single-dashboard page: theme, embedded viz, stat cards
+                        (static or live via VizQL Data Service), and filters. Add or edit them below —
+                        no code changes needed.</span>
+
+                    <div id="examplesList" class="examples-list"></div>
+
+                    <div class="settings-actions" style="margin:10px 0;">
+                        <input type="text" id="newExampleName" placeholder="New example name (e.g. USDA — Water)">
+                        <button type="button" id="addExampleBtn" class="reset-btn">
+                            <i class="fa-solid fa-plus"></i> Add Example
+                        </button>
+                    </div>
+
+                    <details class="examples-json-details">
+                        <summary>Advanced: edit examples as JSON</summary>
+                        <textarea id="examples_json" rows="12" spellcheck="false" placeholder="[]"></textarea>
+                        <span class="settings-inline-error" id="examples_error" style="display:none;"></span>
+                    </details>
                 </fieldset>
 
                 <fieldset class="settings-fieldset builder-fieldset">
@@ -174,7 +199,8 @@
         </div>
     </div>
 
-    <script src="/static/settings.js?v=4"></script>
+    <script src="/static/settings.js?v=6"></script>
+    <script src="/static/nav_example.js?v=1"></script>
     <script src="/static/tabby_widget.js?v=2"></script>
 </body>
 
