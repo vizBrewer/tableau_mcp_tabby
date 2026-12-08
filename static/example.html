@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Example Dashboard</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700&family=Merriweather:wght@700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css" crossorigin="anonymous" referrerpolicy="no-referrer">
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    /* Theme vars are overridden per-example from config (theme.primary/accent). */
+    :root {
+      --primary: #1a4480;
+      --accent:  #f9c642;
+      --bg:      #f4f6f9;
+      --white:   #ffffff;
+      --border:  #dce1e7;
+      --text:    #1b1b1b;
+      --muted:   #6b7280;
+    }
+
+    body {
+      font-family: 'Source Sans 3', sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      background: var(--primary);
+      padding: 18px 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 4px solid var(--accent);
+    }
+    .header-left h1 { font-family: 'Merriweather', serif; font-size: 18px; color: #fff; }
+    .header-left p { font-size: 12px; color: rgba(255,255,255,0.6); margin-top: 2px; }
+    .header-links a { color: rgba(255,255,255,0.85); font-size: 13px; text-decoration: none; margin-left: 16px; }
+    .header-links a:hover { color: #fff; text-decoration: underline; }
+
+    .page {
+      flex: 1; max-width: 1400px; width: 100%; margin: 0 auto; padding: 28px 24px;
+      display: flex; flex-direction: column; gap: 20px;
+    }
+
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+    .stat-card { background: var(--white); border: 1px solid var(--border); border-top: 3px solid var(--primary); border-radius: 5px; padding: 14px 18px; }
+    .stat-card .val { font-family: 'Merriweather', serif; font-size: 22px; font-weight: 700; color: var(--primary); }
+    .stat-card .lbl { font-size: 11.5px; color: var(--muted); margin-top: 3px; text-transform: uppercase; letter-spacing: 0.05em; }
+
+    .filters { background: var(--white); border: 1px solid var(--border); border-radius: 5px; padding: 14px 20px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .filters:empty { display: none; }
+    .filters label { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+    .filters select { height: 32px; border: 1px solid #c4cad4; border-radius: 4px; padding: 0 10px; font-size: 13px; color: var(--text); background: #fff; outline: none; }
+    .filters select:focus { border-color: var(--accent); }
+    .filter-apply { height: 32px; padding: 0 16px; background: var(--primary); color: #fff; border: none; border-radius: 4px; font-size: 13px; font-weight: 700; cursor: pointer; }
+
+    .embed-card { background: var(--white); border: 1px solid var(--border); border-radius: 5px; overflow-x: auto; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
+    .embed-card-header { background: var(--primary); padding: 11px 20px; display: flex; align-items: center; justify-content: space-between; }
+    .embed-card-header span { font-size: 13px; font-weight: 700; color: #fff; }
+    .embed-status { font-size: 11px; color: rgba(255,255,255,0.6); font-style: italic; }
+
+    .viz-wrapper { width: 100%; background: #eef2f7; display: flex; justify-content: center; align-items: flex-start; }
+    tableau-viz { width: 100%; }
+
+    footer { background: var(--primary); text-align: center; padding: 16px; font-size: 12px; color: rgba(255,255,255,0.5); }
+
+    @media (max-width: 700px) {
+      .stats { grid-template-columns: repeat(2, 1fr); }
+      header { flex-direction: column; align-items: flex-start; gap: 8px; }
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="header-left">
+      <h1 id="pageTitle">Loading…</h1>
+      <p id="pageSubtitle"></p>
+    </div>
+    <div class="header-links">
+      <a href="/">Chat</a>
+      <a href="/portal">Portal</a>
+      <a href="/settings">Settings</a>
+    </div>
+  </header>
+
+  <div class="page">
+    <div class="stats" id="stats"></div>
+    <div class="filters" id="filters"></div>
+
+    <div class="embed-card">
+      <div class="embed-card-header">
+        <span id="embedTitle">Interactive Dashboard</span>
+        <span class="embed-status" id="viz-status">Loading…</span>
+      </div>
+      <div class="viz-wrapper" id="vizWrapper">
+        <!-- <tableau-viz> injected by example.js once config + token are ready -->
+      </div>
+    </div>
+  </div>
+
+  <footer id="pageFooter">Embedded analytics demo</footer>
+
+  <script src="/static/embed_common.js?v=2"></script>
+  <script src="/static/example.js?v=1"></script>
+  <script src="/static/nav_example.js?v=1"></script>
+  <script src="/static/tabby_widget.js?v=2"></script>
+</body>
+</html>

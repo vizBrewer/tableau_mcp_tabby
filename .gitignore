@@ -111,6 +111,10 @@ local_settings.py
 config/settings.json
 !config/settings.example.json
 
+# Persisted OAuth tokens for the hosted-MCP chat (bearer/refresh tokens — never commit)
+config/oauth_tokens.json
+config/oauth_tokens.json.tmp
+
 # Salesforce CLI local org state
 .sf/
 

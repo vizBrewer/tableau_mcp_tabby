@@ -17,7 +17,10 @@ A streaming AI chat interface for Tableau data analysis, featuring real-time age
 - **📝 Flexible Callbacks**: Choose between FileCallbackHandler, Langfuse, or no callbacks
 
 
-**Architecture Note:** This application uses a streamable-http interface with an MCP server instead of a localized instance. The Tableau MCP server uses Direct Trust and Connected Apps to facilitate the connection and authentication.
+**Architecture Note:** This application talks to a Tableau MCP server over a streamable-HTTP interface, and runs in one of two modes (chosen automatically — see [MCP mode](#-mcp-mode-local-vs-hosted-oauth)):
+
+- **Local mode (default):** connects to a **self-hosted** Tableau MCP server with no end-user auth. Embedding, catalog sync, and VDS stat cards use a Connected App (Direct Trust) JWT.
+- **Hosted mode:** connects to **Tableau's hosted MCP at `mcp.tableau.com`** using **per-user OAuth 2.1** — each visitor signs in with their own Tableau account and the chat agent queries as that user, enforcing their real permissions. Enabled by setting `APP_BASE_URL`.
 ## 📋 Prerequisites
 
 - **Tableau Server 2025.1+** or **Tableau Cloud** ([Free trial available](https://www.tableau.com/en-gb/developer))
@@ -90,7 +93,26 @@ Edit `.env` with your credentials:
 
 ```env
 # Tableau MCP Configuration
+# The app runs in one of two modes, chosen automatically by whether APP_BASE_URL
+# is set:
+#
+#  LOCAL MODE (default, nothing below under "Hosted mode" needed):
+#    Connects to a self-hosted MCP with NO auth and NO sign-in (original behavior).
 TABLEAU_MCP_HTTP_URL=http://localhost:3927/tableau-mcp
+#
+#  HOSTED MODE (set APP_BASE_URL to enable):
+#    Connects to Tableau's hosted MCP (mcp.tableau.com) with per-user OAuth 2.1 —
+#    each visitor signs in once and the agent queries as that user. APP_BASE_URL
+#    must be the app's PUBLIC HTTPS base URL, because Tableau's servers fetch the
+#    OAuth client-metadata document from it (the browser handles the redirect, so
+#    that part works on localhost — it's the metadata fetch that needs to be
+#    reachable). For local testing, a one-command tunnel works:
+#      cloudflared tunnel --url http://localhost:8000
+# APP_BASE_URL=https://your-public-host
+# TABLEAU_MCP_URL=https://mcp.tableau.com   # default; override only if needed
+# OAUTH_CLIENT_ID=https://your-public-host/oauth/client-metadata.json  # default derived from APP_BASE_URL
+# OAUTH_SCOPES=...   # default: ALL scopes the server advertises (the hosted MCP rejects tokens missing any of its required scopes). Set this to override.
+# SESSION_COOKIE_SECRET=change-me-to-a-long-random-string   # signs the session cookie (required in prod)
 
 # Model Provider Configuration
 MODEL_PROVIDER=openai          # Options: "openai" or "aws"
@@ -133,7 +155,50 @@ Control tracing and logging behavior:
 - **Langfuse** (`USE_LANGFUSE=true`): Sends traces to Langfuse cloud for observability
 - **None**: Disable callbacks by setting environment to neither option
 
-### 2. Start Tableau MCP Server
+## 🔐 MCP mode: local vs hosted OAuth
+
+The app picks its mode from whether **`APP_BASE_URL`** is set.
+
+### Local mode (default)
+Leave `APP_BASE_URL` unset. The chat agent connects to your **self-hosted** MCP at
+`TABLEAU_MCP_HTTP_URL` (default `http://localhost:3927/tableau-mcp`) with no sign-in — the
+original behavior. This is the simplest path for local development. Continue to the
+"Start Tableau MCP Server" section below.
+
+### Hosted mode (per-user OAuth against `mcp.tableau.com`)
+Set `APP_BASE_URL` and the agent connects to Tableau's hosted MCP. Each visitor signs in
+with their own Tableau account (OAuth 2.1 + PKCE); the agent then queries Tableau **as that
+user**, so their own permissions apply. No self-hosted MCP server is needed in this mode.
+
+**Why `APP_BASE_URL` must be a public HTTPS URL:** Tableau has no dynamic client
+registration, so the OAuth `client_id` is a **Client ID Metadata Document** served by this
+app at `${APP_BASE_URL}/oauth/client-metadata.json`. Tableau's servers fetch that URL during
+sign-in, so it must be internet-reachable. (The login redirect itself goes through the
+browser, so only that metadata fetch needs to be public.)
+
+**Local testing:** expose the app with a tunnel and point `APP_BASE_URL` at it:
+
+```bash
+cloudflared tunnel --url http://localhost:8000     # prints an https URL
+# set APP_BASE_URL to that URL in .env, restart, and open the app via the tunnel URL
+```
+
+A random quick-tunnel URL changes each run; for a stable URL use a named cloudflared tunnel,
+an ngrok reserved domain, Tailscale Funnel, or deploy to a host with a fixed domain.
+
+**Scopes:** the hosted MCP requires its full advertised scope set (it rejects tokens missing
+any), so by default the app requests **all** scopes Tableau advertises. Read-only is therefore
+enforced by the agent's prompt/tools and your Tableau role — not by withholding scopes.
+Override with `OAUTH_SCOPES` if needed.
+
+**Sessions persist across restarts:** OAuth tokens are stored server-side (keyed by a signed
+`HttpOnly` cookie) and persisted to `config/oauth_tokens.json` (gitignored, `0600`), so a
+restart doesn't force everyone to sign in again. Set a stable `SESSION_COOKIE_SECRET` so the
+cookie stays valid across restarts. **Run a single worker** (state is per-process). On an
+ephemeral filesystem (e.g. Heroku dynos) that file is wiped on restart — use a shared/DB-backed
+store there instead.
+
+### 2. Start Tableau MCP Server (local mode only)
 
 **Important:** The MCP server must be running before starting the web application.
 
@@ -377,6 +442,9 @@ tableau_mcp_tabby/
 │   ├── chat.py            # Streaming response handlers
 │   ├── prompt.py          # Agent system prompts and instructions
 │   ├── model_provider.py  # LLM provider abstraction and initialization
+│   ├── oauth_client.py    # Hosted-MCP OAuth 2.1 (PKCE) + Client ID Metadata Document
+│   ├── token_store.py     # Signed-cookie sessions + persisted per-user OAuth tokens
+│   ├── mcp_session.py     # Per-user MCP connection + bearer auth + agent builder
 │   └── logging_config.py  # Logging setup and configuration
 ├── dashboard_extension/   # Tableau extension files
 │   └── tableau_langchain.trex  # Extension manifest
@@ -391,10 +459,17 @@ tableau_mcp_tabby/
 
 ### Common Issues
 
-**401 Authentication Errors:**
+**401 Authentication Errors (local mode):**
 - Verify the Tableau MCP server is running and accessible at the configured URL
 - Check that the MCP server has valid Tableau credentials configured
 - Ensure Direct Trust with Connected Apps authentication is properly set up
+
+**Hosted mode (`mcp.tableau.com`) sign-in / 401 / 403:**
+- **Can't reach sign-in / redirect fails:** `APP_BASE_URL` must be a public HTTPS URL Tableau can reach (tunnel or deployed host). Confirm `${APP_BASE_URL}/oauth/client-metadata.json` loads in a browser.
+- **Always re-prompted after restart:** set a stable `SESSION_COOKIE_SECRET`; confirm `config/oauth_tokens.json` is being written (it persists sessions).
+- **`403 insufficient_scope / Missing required scopes`:** the hosted MCP requires its full advertised scope set — leave `OAUTH_SCOPES` unset so the app requests all of them, and re-sign-in to mint a new token.
+- **`401 invalid_token`:** the access token is expired/not yet valid at the MCP — re-sign-in; a one-off right after issuance can be transient.
+- The server log (`.logs/web_app.log`) logs the granted scopes at sign-in and the response body of any MCP 4xx/5xx, which pinpoints these.
 
 **Model Provider Initialization Errors:**
 - **OpenAI**: Verify `OPENAI_API_KEY` is set and valid

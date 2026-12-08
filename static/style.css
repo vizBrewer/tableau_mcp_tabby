@@ -1049,3 +1049,37 @@ table.catalog-table .ci-add:disabled:hover { background: #eaf3fb; color: #005ea2
 details[open] > .advanced-toggle::before { content: '\25bc  '; }
 
 .sync-meta { font-size: 0.75rem; color: #8b98a5; }
+
+/* ── Example builder ─────────────────────────────────────────────────────── */
+.examples-list { display: flex; flex-direction: column; gap: 14px; margin: 12px 0; }
+.ex-card { border: 1px solid #d6dde5; border-radius: 8px; padding: 12px 14px; background: #fbfdff; }
+.ex-card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.ex-card-head strong { font-size: 0.95rem; }
+.ex-card-head .hint { font-size: 0.72rem; color: #8b98a5; }
+.ex-card-head .ex-del { margin-left: auto; }
+.ex-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 12px; margin-bottom: 8px; }
+.ex-card label { display: flex; flex-direction: column; font-size: 0.75rem; color: #5c6b7a; gap: 3px; margin-bottom: 6px; }
+.ex-card label.ex-check { flex-direction: row; align-items: center; gap: 6px; }
+.ex-card input[type="text"], .ex-card input[type="number"], .ex-card select {
+  padding: 5px 8px; border: 1px solid #c4cad4; border-radius: 4px; font-size: 0.82rem; background: #fff; }
+.ex-card input[type="color"] { width: 46px; height: 30px; padding: 2px; border: 1px solid #c4cad4; border-radius: 4px; }
+.ex-sub { margin-top: 10px; border-top: 1px dashed #dce1e7; padding-top: 8px; }
+.ex-sub-head { display: flex; align-items: center; justify-content: space-between; font-size: 0.78rem; font-weight: 700; color: #5c6b7a; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 6px; }
+.ex-add { padding: 2px 10px; font-size: 0.75rem; }
+.ex-stats, .ex-filters { display: flex; flex-direction: column; gap: 6px; }
+.ex-stat, .ex-filter { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.ex-stat > input[type="text"], .ex-filter > input[type="text"] { flex: 1 1 120px; min-width: 90px; }
+.ex-del { background: #f4f6f9; border: 1px solid #d6dde5; border-radius: 4px; color: #d83933; cursor: pointer; padding: 3px 9px; font-size: 0.78rem; }
+.ex-del:hover { background: #d83933; color: #fff; }
+.examples-json-details { margin-top: 8px; }
+.examples-json-details summary { cursor: pointer; font-size: 0.78rem; color: #5c6b7a; }
+.examples-json-details textarea { width: 100%; margin-top: 6px; font-family: ui-monospace, monospace; font-size: 0.78rem; padding: 8px; border: 1px solid #c4cad4; border-radius: 4px; }
+
+/* Example builder — suggestions */
+.ex-suggest-bar { display: flex; align-items: center; gap: 10px; margin: 4px 0 8px; }
+.ex-suggest-bar [data-suggest-status] { font-size: 0.75rem; }
+.ex-suggest { margin-top: 10px; border: 1px solid #b7d7c4; background: #f2fbf5; border-radius: 8px; padding: 10px 12px; }
+.ex-suggest .sg-group { margin: 6px 0; }
+.ex-suggest .sg-group em { display: block; font-size: 0.72rem; font-weight: 700; color: #5c6b7a; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 4px; }
+.sg-item { display: flex; align-items: center; gap: 6px; font-size: 0.82rem; color: #1b1b1b; padding: 2px 0; }
+.sg-item .hint { color: #8b98a5; font-size: 0.72rem; }

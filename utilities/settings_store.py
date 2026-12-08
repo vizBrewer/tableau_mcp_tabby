@@ -73,8 +73,71 @@ DEFAULTS: dict[str, Any] = {
         ],
         # Branding / labels so the shell stays generic (not NIH-specific).
         "brand": {"title": "Embedded Analytics Portal"},
+        # Which public-facing example is served at /example by default. Must be a
+        # key in portal.examples; falls back to the first example if unknown.
+        "public_example": "grants",
+        # Public-facing example pages, rendered by the generic example template.
+        # Each is fully data-driven (theme, viz, stat cards, filters) so new ones
+        # are added as config — no new HTML/JS. See EXAMPLE_SEED below.
+        "examples": [],
     },
 }
+
+# Seed examples used when none are stored yet. These reproduce the original
+# bespoke grants + USDA Hemp pages as data. `stats[].source` is one of:
+#   "static"    -> show `value` verbatim
+#   "vds"       -> VizQL query: agg(field) on `datasource` (content_url)
+#   "vds_ratio" -> numerator/denominator VDS aggregates, formatted as `format`
+# `format` ∈ {"int","pct","float","raw"}. `viz.width` is a number or "full".
+EXAMPLE_SEED: list[dict] = [
+    {
+        "key": "grants",
+        "label": "Grants",
+        "icon": "fa-chart-column",
+        "title": "Public Health Grants Dashboard",
+        "subtitle": "Federal grant award data by program, recipient, and geography",
+        "theme": {"primary": "#1a4480", "accent": "#f9c642"},
+        "viz_url": "https://10ax.online.tableau.com/t/keegandev/views/HealthGrantDisbursements/BorderStateHealthGrantDisbursements2020-2026",
+        "viz": {"width": "full", "height": 620, "toolbar": "bottom", "hide_tabs": True},
+        "stats": [
+            {"label": "Total Awards (FY 2024)", "source": "static", "value": "$12.4B"},
+            {"label": "Active Grantees", "source": "static", "value": "4,821"},
+            {"label": "Grant Programs", "source": "static", "value": "186"},
+            {"label": "States & Territories", "source": "static", "value": "56"},
+        ],
+        "filters": [
+            {"id": "fy", "label": "Fiscal Year", "field": "Fiscal Year",
+             "options": ["2024", "2023", "2022"]},
+            {"id": "program", "label": "Program Area", "field": "Program Area",
+             "options": ["Primary Care", "Maternal & Child Health", "HIV/AIDS",
+                         "Rural Health", "Workforce Development"]},
+            {"id": "geo", "label": "Geography", "field": "Region",
+             "options": ["Northeast", "Southeast", "Midwest", "West"]},
+        ],
+    },
+    {
+        "key": "usda_hemp",
+        "label": "USDA — Hemp",
+        "icon": "fa-seedling",
+        "title": "USDA Hemp Production Dashboard",
+        "subtitle": "Licensed hemp acreage, production, and disposition by state and program year",
+        "theme": {"primary": "#14532d", "accent": "#e3b23c"},
+        "viz_url": "https://10ax.online.tableau.com/t/keegandev/views/USDAHemp-NationalReport/NationalHempReport",
+        "viz": {"width": 1300, "height": 900, "toolbar": "bottom", "hide_tabs": True},
+        "stats": [
+            {"label": "Planted Acres (2026)", "source": "vds", "datasource": "fsa_hemp_county",
+             "field": "Planted acres", "agg": "SUM", "format": "int"},
+            {"label": "States Reporting", "source": "vds", "datasource": "fsa_hemp_county",
+             "field": "State name", "agg": "COUNTD", "format": "int"},
+            {"label": "Counties", "source": "vds", "datasource": "fsa_hemp_county",
+             "field": "County", "agg": "COUNTD", "format": "int"},
+            {"label": "Failure Rate", "source": "vds_ratio", "datasource": "fsa_hemp_county",
+             "numerator": {"field": "Failed acres", "agg": "SUM"},
+             "denominator": {"field": "Planted acres", "agg": "SUM"}, "format": "pct"},
+        ],
+        "filters": [],
+    },
+]
 
 _lock = threading.Lock()
 
@@ -328,6 +391,46 @@ def save_catalog(workbooks: list[dict], datasources: list[dict],
 def get_catalog() -> dict:
     """Return the raw synced inventory (browser-safe — no secrets)."""
     return load_settings().get("catalog", copy.deepcopy(DEFAULTS["catalog"]))
+
+
+# ── Public-facing example pages ─────────────────────────────────────────────
+
+def get_examples() -> list[dict]:
+    """Return configured example pages, falling back to the built-in seed when
+    none have been saved yet (so a fresh install still has grants + hemp)."""
+    stored = load_settings().get("portal", {}).get("examples") or []
+    return stored if stored else copy.deepcopy(EXAMPLE_SEED)
+
+
+def get_example(key: str) -> dict | None:
+    """Return a single example config by key, or None if not found."""
+    return next((e for e in get_examples() if e.get("key") == key), None)
+
+
+def selected_example_key() -> str:
+    """The configured default example key, coerced to one that exists."""
+    examples = get_examples()
+    keys = [e.get("key") for e in examples]
+    chosen = load_settings().get("portal", {}).get("public_example")
+    if chosen in keys:
+        return chosen
+    return keys[0] if keys else ""
+
+
+def save_examples(examples: list[dict]) -> list[dict]:
+    """Persist the full examples list (replacing any existing). Returns it."""
+    if not isinstance(examples, list):
+        raise ValueError("examples must be a JSON array")
+    with _lock:
+        current = _load_unlocked()
+        current.setdefault("portal", {})["examples"] = examples
+        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS_PATH.write_text(
+            json.dumps(current, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    logger.info("Saved %d example page(s)", len(examples))
+    return examples
 
 
 def add_dashboards_to_group(group_id: str | None, dashboards: list[dict],
